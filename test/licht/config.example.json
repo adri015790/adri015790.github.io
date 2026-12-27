@@ -1,6 +1,4 @@
 {
   "clientId": "DEINE_CLIENT_ID",
-  "lampUrl": "http://homeassistant.local:8123",
-  "webhookId": "desk-mood-lamp-HIER-ZUFALLSZEICHEN",
   "colors": ["#ff5e5b", "#ffb400", "#00cecb", "#6a4cff", "#3ddc84"]
 }

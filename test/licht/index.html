@@ -15,6 +15,9 @@ button{font:inherit;padding:.55rem 1.1rem;margin:.25rem;border:2px solid current
 #spotify img{width:7rem}
 #spotify a{color:#fff}
 #log{text-align:left;font-size:.85rem;white-space:pre-wrap;opacity:.8}
+#ha{margin-top:1.5rem;text-align:left}
+#ha summary{cursor:pointer}
+input,select{box-sizing:border-box;width:100%;font:inherit;padding:.4rem;margin:.2rem 0 .8rem}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -26,6 +29,14 @@ button{font:inherit;padding:.55rem 1.1rem;margin:.25rem;border:2px solid current
   <button id="login" hidden>Mit Spotify anmelden</button>
   <button id="test" hidden>Lampe testen</button>
   <button id="logout" hidden>Abmelden</button>
+  <details id="ha">
+    <summary>Home Assistant einrichten</summary>
+    <label>Adresse <input id="haUrl" type="url" placeholder="http://homeassistant.local:8123"></label>
+    <label>Long-Lived Access Token <input id="haToken" type="password" autocomplete="off"></label>
+    <button id="haLoad">Speichern und Lampen laden</button>
+    <label>Lampe <select id="haLight"></select></label>
+    <button id="haForget">Token löschen</button>
+  </details>
   <div id="spotify">
     <img src="spotify-logo.svg" alt="Spotify">
     <a id="link" target="_blank" rel="noopener" hidden>Auf Spotify öffnen</a>
@@ -33,12 +44,13 @@ button{font:inherit;padding:.55rem 1.1rem;margin:.25rem;border:2px solid current
   <pre id="log"></pre>
 </main>
 <script type="module">
-import { sendColor } from './lamp.js';
+import { sendColor, listLights } from './lamp.js';
 
 const $ = id => document.getElementById(id);
 const KEY = 'dml_refresh';
 const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
+let ha = JSON.parse(localStorage.getItem('dml_ha') || '{}');
 let config, access = '', expires = 0, currentUri = null, colorIndex = -1;
 
 const status = text => $('status').textContent = text;
@@ -88,7 +100,8 @@ async function handleCallback() {
 
 async function setColor(color) {
   document.documentElement.style.setProperty('--lamp', color);
-  try { await sendColor(config, color); log(`Farbe ${color} gesendet`); }
+  if (!ha.entity) return log('Noch keine Lampe eingerichtet.');
+  try { await sendColor(ha, color); log(`Farbe ${color} gesendet`); }
   catch (e) { log(`Lampe nicht erreichbar: ${e.message}`); }
 }
 
@@ -142,6 +155,30 @@ const worker = new Worker(URL.createObjectURL(new Blob(
   ['onmessage = e => setTimeout(() => postMessage(0), e.data)'])));
 const loop = async () => { const wait = await poll(); if (wait) worker.postMessage(wait); };
 worker.onmessage = loop;
+
+const saveHa = () => localStorage.setItem('dml_ha', JSON.stringify(ha));
+
+async function loadLights() {
+  ha.url = $('haUrl').value.trim().replace(/\/+$/, '');
+  ha.token = $('haToken').value.trim() || ha.token;
+  if (!ha.url || !ha.token) return log('Adresse und Token eintragen.');
+  try {
+    const lights = await listLights(ha);
+    $('haLight').replaceChildren(...lights.map(l => new Option(l.name, l.id)));
+    if (lights.some(l => l.id === ha.entity)) $('haLight').value = ha.entity;
+    ha.entity = $('haLight').value;
+    saveHa();
+    $('haToken').value = '';
+    $('haToken').placeholder = 'gespeichert';
+    log(`${lights.length} Farblampen gefunden`);
+  } catch (e) { log(`Home Assistant nicht erreichbar: ${e.message}`); }
+}
+
+$('haUrl').value = ha.url || '';
+$('haLoad').onclick = loadLights;
+$('haLight').onchange = () => { ha.entity = $('haLight').value; saveHa(); };
+$('haForget').onclick = () => { localStorage.removeItem('dml_ha'); location.reload(); };
+if (ha.token) loadLights(); else $('ha').open = true;
 
 try {
   const res = await fetch('config.json', { cache: 'no-store' });
