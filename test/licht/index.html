@@ -1,1 +1,163 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desk Mood Lamp</title>
+<style>
+:root{color-scheme:light dark;--bg:#e9ecf1;--fg:#1b2030;--lamp:#8a90a0}
+@media(prefers-color-scheme:dark){:root{--bg:#151927;--fg:#e8eaf2}}
+body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.5 system-ui,sans-serif}
+main{max-width:32rem;margin:auto;padding:2rem 1.25rem;text-align:center}
+#glow{width:9rem;height:9rem;margin:2.5rem auto;border-radius:50%;background:var(--lamp);box-shadow:0 0 5rem 1.5rem var(--lamp)}
+button{font:inherit;padding:.55rem 1.1rem;margin:.25rem;border:2px solid currentColor;border-radius:2rem;background:none;color:inherit;cursor:pointer}
+#spotify{display:flex;gap:1rem;justify-content:center;align-items:center;flex-wrap:wrap;background:#000;color:#fff;padding:1rem;border-radius:.5rem;margin-top:2rem}
+#spotify img{width:7rem}
+#spotify a{color:#fff}
+#log{text-align:left;font-size:.85rem;white-space:pre-wrap;opacity:.8}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Desk Mood Lamp</h1>
+  <div id="glow"></div>
+  <p id="status" role="status">Wird geladen …</p>
+  <button id="login" hidden>Mit Spotify anmelden</button>
+  <button id="test" hidden>Lampe testen</button>
+  <button id="logout" hidden>Abmelden</button>
+  <div id="spotify">
+    <img src="spotify-logo.svg" alt="Spotify">
+    <a id="link" target="_blank" rel="noopener" hidden>Auf Spotify öffnen</a>
+  </div>
+  <pre id="log"></pre>
+</main>
+<script type="module">
+import { sendColor } from './lamp.js';
 
+const $ = id => document.getElementById(id);
+const KEY = 'dml_refresh';
+const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
+const TOKEN_URL = 'https://accounts.spotify.com/api/token';
+let config, access = '', expires = 0, currentUri = null, colorIndex = -1;
+
+const status = text => $('status').textContent = text;
+const log = text => {
+  const line = `${new Date().toLocaleTimeString('de-DE')}  ${text}`;
+  $('log').textContent = [line, ...$('log').textContent.split('\n')].slice(0, 8).join('\n');
+};
+const b64url = bytes => btoa(String.fromCharCode(...bytes))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const random = () => b64url(crypto.getRandomValues(new Uint8Array(48)));
+
+async function login() {
+  const verifier = random(), state = random();
+  sessionStorage.setItem('dml_pkce', JSON.stringify({ verifier, state }));
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    client_id: config.clientId, response_type: 'code', redirect_uri: REDIRECT,
+    scope: 'user-read-currently-playing', state,
+    code_challenge_method: 'S256', code_challenge: b64url(new Uint8Array(hash))
+  });
+}
+
+async function token(params) {
+  const res = await fetch(TOKEN_URL, {
+    method: 'POST',
+    body: new URLSearchParams({ client_id: config.clientId, ...params })
+  });
+  const data = await res.json();
+  if (!res.ok) throw Object.assign(new Error(data.error || res.status), { auth: data.error === 'invalid_grant' });
+  access = data.access_token;
+  expires = Date.now() + (data.expires_in - 60) * 1000;
+  if (data.refresh_token) localStorage.setItem(KEY, data.refresh_token);
+}
+
+const refresh = () => token({ grant_type: 'refresh_token', refresh_token: localStorage.getItem(KEY) });
+
+async function handleCallback() {
+  const query = new URLSearchParams(location.search);
+  if (!query.has('code') && !query.has('error')) return;
+  history.replaceState(null, '', REDIRECT);
+  const saved = JSON.parse(sessionStorage.getItem('dml_pkce') || '{}');
+  sessionStorage.removeItem('dml_pkce');
+  if (query.has('error') || query.get('state') !== saved.state) return log('Anmeldung abgebrochen.');
+  await token({ grant_type: 'authorization_code', code: query.get('code'),
+    redirect_uri: REDIRECT, code_verifier: saved.verifier });
+}
+
+async function setColor(color) {
+  document.documentElement.style.setProperty('--lamp', color);
+  try { await sendColor(config, color); log(`Farbe ${color} gesendet`); }
+  catch (e) { log(`Lampe nicht erreichbar: ${e.message}`); }
+}
+
+function needLogin() {
+  status('Bitte erneut anmelden.');
+  $('login').hidden = false;
+  $('logout').hidden = true;
+}
+
+// Liefert die Wartezeit in ms bis zur nächsten Abfrage, 0 = anhalten
+async function poll() {
+  try {
+    if (!localStorage.getItem(KEY)) { needLogin(); return 0; }
+    if (Date.now() > expires) await refresh();
+    const get = () => fetch('https://api.spotify.com/v1/me/player/currently-playing?additional_types=episode',
+      { headers: { Authorization: `Bearer ${access}` }, signal: AbortSignal.timeout(8000) });
+    let res = await get();
+    if (res.status === 401) { await refresh(); res = await get(); }
+    if (res.status === 401) { needLogin(); return 0; }
+    if (res.status === 429) {
+      const body = await res.json().catch(() => ({}));
+      if (body.error?.reason === 'QUOTA_EXCEEDED') {
+        status('Das Spotify-Kontingent ist aufgebraucht. Abfrage angehalten.');
+        return 0;
+      }
+      const wait = Number(res.headers.get('Retry-After')) || 30;
+      log(`Zu viele Anfragen, warte ${wait} s`);
+      return wait * 1000;
+    }
+    if (!res.ok) throw new Error(`Spotify antwortet mit ${res.status}`);
+    const uri = res.status === 204 ? null : (await res.json()).item?.uri;
+    if (!uri) { status('Gerade läuft nichts.'); return 5000; }
+    status('Verbunden. Die Lampe folgt deiner Wiedergabe.');
+    if (uri !== currentUri) {
+      currentUri = uri;
+      const [, type, id] = uri.split(':');
+      $('link').hidden = !['track', 'episode'].includes(type);
+      $('link').href = `https://open.spotify.com/${type}/${id}`;
+      colorIndex = (colorIndex + 1) % config.colors.length;
+      await setColor(config.colors[colorIndex]);
+    }
+  } catch (e) {
+    if (e.auth) { needLogin(); return 0; }
+    log(`Fehler: ${e.message}`);
+  }
+  return 5000;
+}
+
+// Timer im Worker, damit Hintergrund-Tabs nicht gedrosselt werden
+const worker = new Worker(URL.createObjectURL(new Blob(
+  ['onmessage = e => setTimeout(() => postMessage(0), e.data)'])));
+const loop = async () => { const wait = await poll(); if (wait) worker.postMessage(wait); };
+worker.onmessage = loop;
+
+try {
+  const res = await fetch('config.json', { cache: 'no-store' });
+  if (!res.ok) throw new Error('config.json fehlt');
+  config = await res.json();
+  if (!config.clientId || !config.colors?.length) throw new Error('clientId oder colors fehlt in config.json');
+  $('login').onclick = login;
+  $('test').onclick = () => setColor(config.colors[0]);
+  $('logout').onclick = () => { localStorage.removeItem(KEY); location.reload(); };
+  $('test').hidden = false;
+  await handleCallback();
+  $('logout').hidden = !localStorage.getItem(KEY);
+  loop();
+} catch (e) {
+  status(`Start fehlgeschlagen: ${e.message}`);
+}
+</script>
+</body>
+</html>
