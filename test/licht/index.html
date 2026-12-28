@@ -149,13 +149,16 @@ async function poll() {
       $('link').hidden = !['track', 'episode'].includes(type);
       $('link').href = `https://open.spotify.com/${type}/${id}`;
       const images = item.album?.images ?? item.images;
-      let color = $('cover').checked
-        ? await coverColor(images?.at(-1)?.url).catch(() => null) : null;
-      if (!color) { // Option aus oder Cover farblos: eigene Palette
+      if ($('cover').checked) {
+        // Nur Cover: lässt es sich nicht laden, bleibt die Lampe wie sie ist
+        try {
+          const color = await coverColor(images?.at(-1)?.url);
+          if (color) await setColor(color);
+        } catch { log('Cover konnte nicht gelesen werden.'); }
+      } else {
         colorIndex = (colorIndex + 1) % config.colors.length;
-        color = config.colors[colorIndex];
+        await setColor(config.colors[colorIndex]);
       }
-      await setColor(color);
     }
   } catch (e) {
     if (e.auth) { needLogin(); return 0; }

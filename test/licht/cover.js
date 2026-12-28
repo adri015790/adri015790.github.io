@@ -1,4 +1,4 @@
-// Kräftigste Farbe eines Covers, als "#rrggbb". null, wenn das Cover fast farblos ist.
+// Kräftigste Farbe eines Covers, als "#rrggbb". weiß, wenn das Cover fast farblos ist.
 // Das Bild wird nur im Speicher ausgewertet, nicht verändert oder gespeichert.
 export async function coverColor(url) {
   if (!url) return null;
@@ -22,7 +22,7 @@ export async function coverColor(url) {
     [r, g, b, 1].forEach((v, k) => group[k] += v * weight);
   }
   const best = groups.reduce((a, c) => c[3] > a[3] ? c : a);
-  if (best[3] < 5) return null;
+  if (best[3] < 5) return '#ffffff';
   const rgb = best.slice(0, 3).map(v => v / best[3]);
   const scale = 255 / Math.max(...rgb); // volle Leuchtkraft
   return '#' + rgb.map(v => Math.round(v * scale).toString(16).padStart(2, '0')).join('');
