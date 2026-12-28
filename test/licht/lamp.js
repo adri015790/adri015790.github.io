@@ -1,5 +1,5 @@
 // Lampensteuerung über die Home-Assistant-REST-API.
-// ha = { url, token, entity }, color z. B. "#ff8800". Bei Fehlern eine Exception.
+// ha = { url, token, entities: [] }, color z. B. "#ff8800". Bei Fehlern eine Exception.
 async function call(ha, path, body) {
   const res = await fetch(ha.url + path, {
     method: body ? 'POST' : 'GET',
@@ -14,7 +14,7 @@ async function call(ha, path, body) {
 }
 
 export const sendColor = (ha, color) => call(ha, '/api/services/light/turn_on', {
-  entity_id: ha.entity,
+  entity_id: ha.entities,
   rgb_color: [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16))
 });
 

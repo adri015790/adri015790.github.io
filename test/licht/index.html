@@ -17,7 +17,9 @@ button{font:inherit;padding:.55rem 1.1rem;margin:.25rem;border:2px solid current
 #log{text-align:left;font-size:.85rem;white-space:pre-wrap;opacity:.8}
 #ha{margin-top:1.5rem;text-align:left}
 #ha summary{cursor:pointer}
-input,select{box-sizing:border-box;width:100%;font:inherit;padding:.4rem;margin:.2rem 0 .8rem}
+input:not([type=checkbox]){box-sizing:border-box;width:100%;font:inherit;padding:.4rem;margin:.2rem 0 .8rem}
+#haLights label{display:block;padding:.2rem 0}
+#haMsg{font-weight:600}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -34,7 +36,10 @@ input,select{box-sizing:border-box;width:100%;font:inherit;padding:.4rem;margin:
     <label>Adresse <input id="haUrl" type="url" placeholder="http://homeassistant.local:8123"></label>
     <label>Long-Lived Access Token <input id="haToken" type="password" autocomplete="off"></label>
     <button id="haLoad">Speichern und Lampen laden</button>
-    <label>Lampe <select id="haLight"></select></label>
+    <p id="haMsg" role="status">Skript nicht gestartet: F12 drücken und die Konsole prüfen.</p>
+    <button id="haAll" hidden>Alle auswählen</button>
+    <button id="haNone" hidden>Keine auswählen</button>
+    <div id="haLights"></div>
     <button id="haForget">Token löschen</button>
   </details>
   <div id="spotify">
@@ -100,7 +105,7 @@ async function handleCallback() {
 
 async function setColor(color) {
   document.documentElement.style.setProperty('--lamp', color);
-  if (!ha.entity) return log('Noch keine Lampe eingerichtet.');
+  if (!ha.entities?.length) return log('Noch keine Lampe eingerichtet.');
   try { await sendColor(ha, color); log(`Farbe ${color} gesendet`); }
   catch (e) { log(`Lampe nicht erreichbar: ${e.message}`); }
 }
@@ -158,25 +163,49 @@ worker.onmessage = loop;
 
 const saveHa = () => localStorage.setItem('dml_ha', JSON.stringify(ha));
 
+const say = text => { $('haMsg').textContent = text; log(text); };
+const boxes = () => [...$('haLights').querySelectorAll('input')];
+function saveSelection() {
+  ha.entities = boxes().filter(x => x.checked).map(x => x.value);
+  saveHa();
+  say(`${ha.entities.length} von ${boxes().length} Lampen ausgewählt`);
+}
+const checkAll = on => { boxes().forEach(x => x.checked = on); saveSelection(); };
+
 async function loadLights() {
-  ha.url = $('haUrl').value.trim().replace(/\/+$/, '');
-  ha.token = $('haToken').value.trim() || ha.token;
-  if (!ha.url || !ha.token) return log('Adresse und Token eintragen.');
+  let url = $('haUrl').value.trim().replace(/\/+$/, '');
+  if (url && !/^https?:\/\//i.test(url)) url = 'http://' + url;
+  const token = $('haToken').value.trim() || ha.token;
+  if (!url || !token) return say('Bitte Adresse und Token eintragen.');
+  Object.assign(ha, { url, token });
+  $('haUrl').value = url;
+  say('Lade Lampen …');
   try {
     const lights = await listLights(ha);
-    $('haLight').replaceChildren(...lights.map(l => new Option(l.name, l.id)));
-    if (lights.some(l => l.id === ha.entity)) $('haLight').value = ha.entity;
-    ha.entity = $('haLight').value;
     saveHa();
     $('haToken').value = '';
     $('haToken').placeholder = 'gespeichert';
-    log(`${lights.length} Farblampen gefunden`);
-  } catch (e) { log(`Home Assistant nicht erreichbar: ${e.message}`); }
+    $('haLights').replaceChildren(...lights.map(l => {
+      const label = document.createElement('label');
+      const box = Object.assign(document.createElement('input'),
+        { type: 'checkbox', value: l.id, checked: !!ha.entities?.includes(l.id) });
+      box.onchange = saveSelection;
+      label.append(box, ' ' + l.name);
+      return label;
+    }));
+    $('haAll').hidden = $('haNone').hidden = !lights.length;
+    if (lights.length) saveSelection();
+    else say('Verbunden, aber keine farbfähige Lampe gefunden.');
+  } catch (e) {
+    say(`Fehlgeschlagen: ${e.message}. Prüfe Adresse, cors_allowed_origins und die Erlaubnis für das lokale Netzwerk.`);
+  }
 }
 
+$('haMsg').textContent = '';
 $('haUrl').value = ha.url || '';
 $('haLoad').onclick = loadLights;
-$('haLight').onchange = () => { ha.entity = $('haLight').value; saveHa(); };
+$('haAll').onclick = () => checkAll(true);
+$('haNone').onclick = () => checkAll(false);
 $('haForget').onclick = () => { localStorage.removeItem('dml_ha'); location.reload(); };
 if (ha.token) loadLights(); else $('ha').open = true;
 
