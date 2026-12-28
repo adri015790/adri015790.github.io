@@ -31,6 +31,7 @@ input:not([type=checkbox]){box-sizing:border-box;width:100%;font:inherit;padding
   <button id="login" hidden>Mit Spotify anmelden</button>
   <button id="test" hidden>Lampe testen</button>
   <button id="logout" hidden>Abmelden</button>
+  <p><label><input id="cover" type="checkbox"> Farbe aus dem Cover</label></p>
   <details id="ha">
     <summary>Home Assistant einrichten</summary>
     <label>Adresse <input id="haUrl" type="url" placeholder="http://homeassistant.local:8123"></label>
@@ -50,6 +51,7 @@ input:not([type=checkbox]){box-sizing:border-box;width:100%;font:inherit;padding
 </main>
 <script type="module">
 import { sendColor, listLights } from './lamp.js';
+import { coverColor } from './cover.js';
 
 const $ = id => document.getElementById(id);
 const KEY = 'dml_refresh';
@@ -137,7 +139,8 @@ async function poll() {
       return wait * 1000;
     }
     if (!res.ok) throw new Error(`Spotify antwortet mit ${res.status}`);
-    const uri = res.status === 204 ? null : (await res.json()).item?.uri;
+    const item = res.status === 204 ? null : (await res.json()).item;
+    const uri = item?.uri;
     if (!uri) { status('Gerade läuft nichts.'); return 5000; }
     status('Verbunden. Die Lampe folgt deiner Wiedergabe.');
     if (uri !== currentUri) {
@@ -145,8 +148,14 @@ async function poll() {
       const [, type, id] = uri.split(':');
       $('link').hidden = !['track', 'episode'].includes(type);
       $('link').href = `https://open.spotify.com/${type}/${id}`;
-      colorIndex = (colorIndex + 1) % config.colors.length;
-      await setColor(config.colors[colorIndex]);
+      const images = item.album?.images ?? item.images;
+      let color = $('cover').checked
+        ? await coverColor(images?.at(-1)?.url).catch(() => null) : null;
+      if (!color) { // Option aus oder Cover farblos: eigene Palette
+        colorIndex = (colorIndex + 1) % config.colors.length;
+        color = config.colors[colorIndex];
+      }
+      await setColor(color);
     }
   } catch (e) {
     if (e.auth) { needLogin(); return 0; }
@@ -201,6 +210,11 @@ async function loadLights() {
   }
 }
 
+$('cover').checked = localStorage.getItem('dml_cover') !== 'off';
+$('cover').onchange = () => {
+  localStorage.setItem('dml_cover', $('cover').checked ? 'on' : 'off');
+  currentUri = null; // bei der nächsten Abfrage neu färben
+};
 $('haMsg').textContent = '';
 $('haUrl').value = ha.url || '';
 $('haLoad').onclick = loadLights;
