@@ -1,1 +1,442 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<style>
+  :root {
+    --hintergrund: #1a1a2e; /* <-- hier deinen Hex-Code einfügen */
+  }
+</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Countdown bis Neujahr</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined&icon_names=open_in_new" rel="stylesheet">
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    background: var(--hintergrund); color: #fff;
+    font-family: "Inter", sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #countdown {
+    position: relative; margin: 0; padding: 0 16px;
+    font-weight: 500; font-size: min(120px, 13vw);
+    font-variant-numeric: tabular-nums; text-align: center; line-height: 1.1;
+    text-shadow: 0 0 24px rgba(0,0,0,.8);
+    pointer-events: none;
+  }
+  #geheim {
+    position: fixed; top: 0; left: 0; width: 70px; height: 70px; z-index: 2;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  #debug {
+    position: fixed; top: 12px; left: 12px; z-index: 3; width: 240px;
+    background: rgba(0,0,0,.82); border-radius: 10px; padding: 14px;
+    display: flex; flex-direction: column; gap: 10px; font-size: 14px;
+    max-height: calc(100vh - 52px); overflow-y: auto;
+  }
+  #debug[hidden] { display: none; }
+  #debug input { font: inherit; padding: 7px; border: 0; border-radius: 6px; }
+  #debug button {
+    font: inherit; font-weight: 500; padding: 9px; border: 0; border-radius: 6px;
+    background: #fff; color: #111; cursor: pointer;
+  }
+  #debug #abtrennen { position: absolute; top: 10px; right: 10px; padding: 0; background: none; color: #fff; }
+  #abtrennen span { display: block; font-size: 22px; }
+  /* Darstellung im eigenen Fenster */
+  body.menuefenster { display: block; height: auto; overflow: auto; background: #111; }
+  body.menuefenster #debug { position: relative; top: 0; left: 0; width: auto; max-height: none; background: none; }
+  body.menuefenster #abtrennen { display: none; }
+</style>
+</head>
+<body>
+  <canvas id="himmel"></canvas>
+  <h1 id="countdown" role="timer"></h1>
+  <div id="geheim"></div>
+  <div id="debug" hidden>
+    <button id="abtrennen" title="In eigenem Fenster öffnen" aria-label="In eigenem Fenster öffnen"><span class="material-symbols-outlined" aria-hidden="true">open_in_new</span></button>
+    <div style="padding-right:40px">Uhrzeit: <span id="uhr"></span></div>
+    <div id="rate"></div>
+    <div id="hinweis" role="status" hidden>Fenster blockiert. Bitte Pop-ups für diese Seite erlauben.</div>
+    <label for="neueZeit">Uhrzeit verstellen</label>
+    <input id="neueZeit" type="time" step="1" value="23:59:45">
+    <button id="setzen">Uhrzeit übernehmen</button>
+    <button id="echt">Echte Uhrzeit</button>
+    <button id="testText">„Frohes Neues!“ testen</button>
+    <button id="testBoom">Mega-Feuerwerk (10 s)</button>
+    <label for="neueRate">Feuerwerk pro Minute</label>
+    <input id="neueRate" type="number" min="0" value="100">
+    <button id="rateSetzen">Menge übernehmen</button>
+    <button id="rateAuto">Menge automatisch</button>
+    <button id="zu">Schließen</button>
+  </div>
 
+<script>
+const ziel = new Date(2027, 0, 1, 0, 0, 0);
+// Das Menü kann in einem anderen Fenster liegen, darum wird auch darin gesucht
+let menue = null, fenster = null;
+const el = id => document.getElementById(id) || menue.querySelector("#" + id);
+const canvas = el("himmel"), ctx = canvas.getContext("2d");
+const zufall = (a, b) => a + Math.random() * (b - a);
+
+let breite, hoehe, mass;
+function groesse() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  breite = innerWidth; hoehe = innerHeight;
+  canvas.width = breite * dpr; canvas.height = hoehe * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  mass = Math.max(0.55, Math.min(breite, hoehe) / 800);
+}
+addEventListener("resize", groesse);
+groesse();
+
+/* ---------- Häufigkeit ---------- */
+let boostBis = 0;
+let manuelleRate = null; // null = automatisch
+let versatz = 0; // Abstand der verstellten zur echten Uhrzeit in Millisekunden
+const nun = () => Date.now() + versatz;
+
+// [Sekunden bis 0 Uhr, Feuerwerke pro Minute]
+const stufen = [[0, 240], [10, 150], [60, 70], [600, 25], [3600, 8], [21600, 3]];
+
+function proMinute() {
+  if (Date.now() < boostBis) return 900;
+  if (manuelleRate !== null) return manuelleRate;
+  const rest = (ziel - nun()) / 1000;
+  if (rest <= 0) return rest > -600 ? 240 : 40; // nach 10 Minuten ruhiger
+  for (let i = 1; i < stufen.length; i++) {
+    const [s0, r0] = stufen[i - 1], [s1, r1] = stufen[i];
+    if (rest <= s1) return r0 + (r1 - r0) * (rest - s0) / (s1 - s0);
+  }
+  return 3;
+}
+
+/* ---------- Buchstaben werden zu Raketen ---------- */
+let textSeit = null;   // seit wann "Frohes Neues!" angezeigt wird
+let wartende = [];     // Buchstaben, die noch starten
+let naechsterStart = 0;
+let buchstaben = [];   // Buchstaben, die gerade fliegen
+
+function textZeigen() {
+  if (textSeit !== null) return; // läuft schon
+  textSeit = performance.now();
+  const spans = [..."Frohes Neues!"].map(zeichen => {
+    const span = document.createElement("span");
+    span.textContent = zeichen;
+    return span;
+  });
+  el("countdown").replaceChildren(...spans);
+
+  // 8 s ruhig stehen, 2 s aufleuchten, nach 10 s heben alle gleichzeitig ab
+  wartende = spans.filter(s => s.textContent.trim());
+  naechsterStart = textSeit + 8000;
+}
+
+function textZuruecksetzen() {
+  textSeit = null;
+  wartende = [];
+  buchstaben = [];
+}
+
+function buchstabeStarten(span) {
+  const box = span.getBoundingClientRect();
+  const x = box.left + box.width / 2, y = box.top + box.height / 2;
+  buchstaben.push({
+    zeichen: span.textContent,
+    groesse: parseFloat(getComputedStyle(span).fontSize),
+    x, y, winkel: 0, alter: 0,
+    kurs: -Math.PI / 2 + zufall(-0.25, 0.25), // Start immer nach oben
+    frei: zufall(1.8, 3.2),                  // so lange mindestens unterwegs
+    schub: zufall(3, 4),        // wie heftig beschleunigt wird
+    spitze: zufall(1.3, 1.8),   // Höchsttempo (Bildschirmdiagonalen pro Sekunde)
+    phase: zufall(0, 6.3), takt: zufall(9, 15),
+    farbe: zufall(0, 360)
+  });
+  span.style.visibility = "hidden";
+}
+
+function buchstabenBild(jetzt, dt) {
+  // Alle Buchstaben starten im selben Moment
+  if (wartende.length && jetzt >= naechsterStart) {
+    wartende.forEach(buchstabeStarten);
+    wartende = [];
+  }
+
+  buchstaben = buchstaben.filter(b => {
+    b.alter += dt;
+    const laden = Math.min(b.alter / 2, 1);
+    const flug = Math.max(b.alter - 2, 0);
+    let wackelX = 0, wackelY = 0, tempo = 0, fertig = false;
+
+    if (flug === 0) {
+      const staerke = 1 + 3 * laden;
+      wackelX = zufall(-staerke, staerke);
+      wackelY = zufall(-staerke, staerke);
+    } else {
+      const diagonale = Math.hypot(breite, hoehe);
+      // Exponentiell schneller, bis zum Höchsttempo. Es wird nie gebremst.
+      tempo = diagonale * Math.min(0.06 * Math.exp(b.schub * flug), b.spitze);
+      const weg = tempo * dt;
+
+      // Weite, weiche Bögen: die Krümmung ändert sich nur allmählich
+      const kurve = Math.sin(flug * 1.7 + b.phase) * 0.75 + Math.sin(flug * 2.9 + b.takt) * 0.25;
+      b.kurs += kurve * Math.min(flug, 1) * weg / (diagonale * 0.55);
+
+      // Dauert es zu lange, lenkt die Rakete sanft zurück ins Bild
+      if (flug > b.frei + 2) {
+        const zum = Math.atan2(hoehe * 0.3 - b.y, breite * (b.phase < 3.15 ? 0.25 : 0.75) - b.x);
+        const unterschied = Math.atan2(Math.sin(zum - b.kurs), Math.cos(zum - b.kurs));
+        b.kurs += unterschied * Math.min(1, 3 * dt);
+      }
+
+      const altX = b.x, altY = b.y;
+      b.x += Math.cos(b.kurs) * weg;
+      b.y += Math.sin(b.kurs) * weg;
+
+      // Abprallen an unsichtbaren Wänden deutlich außerhalb des Bildschirms
+      const rand = b.groesse + Math.min(breite, hoehe) * 0.25;
+      if ((b.x < -rand && Math.cos(b.kurs) < 0) || (b.x > breite + rand && Math.cos(b.kurs) > 0)) {
+        b.kurs = Math.PI - b.kurs;
+      }
+      if ((b.y < -rand && Math.sin(b.kurs) < 0) || (b.y > hoehe + rand && Math.sin(b.kurs) > 0)) {
+        b.kurs = -b.kurs;
+      }
+      const rx = Math.cos(b.kurs), ry = Math.sin(b.kurs);
+      b.winkel = b.kurs + Math.PI / 2;
+
+      // Explodieren nur im Bild und nicht in der Mitte
+      const nx = b.x / breite, ny = b.y / hoehe;
+      const imBild = nx > 0.12 && nx < 0.88 && ny > 0.1 && ny < 0.9;
+      const mitte = Math.abs(nx - 0.5) < 0.2 && Math.abs(ny - 0.5) < 0.2;
+      fertig = imBild && !mitte &&
+        ((flug > b.frei && Math.random() < 8 * dt) || flug > b.frei + 2);
+      if (flug > b.frei + 5 && imBild) fertig = true; // Sicherheitsnetz
+
+      // Feuerschweif, gleichmäßig entlang der zurückgelegten Strecke
+      const teile = Math.min(Math.ceil(tempo * dt / 7), 14);
+      for (let n = 0; n < teile; n++) {
+        const u = Math.random(), leben = zufall(0.15, 0.55);
+        funken.push({
+          x: altX + (b.x - altX) * u, y: altY + (b.y - altY) * u,
+          vx: -rx * zufall(40, 180) + zufall(-35, 35),
+          vy: -ry * zufall(40, 180) + zufall(-35, 35),
+          leben, max: leben, farbe: zufall(15, 50), hell: zufall(55, 85),
+          dicke: zufall(1, 3), reibung: 2, spur: []
+        });
+      }
+    }
+
+    ctx.save();
+    ctx.translate(b.x + wackelX, b.y + wackelY);
+    ctx.rotate(b.winkel);
+    ctx.font = `500 ${b.groesse}px Inter, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.globalCompositeOperation = "source-over";
+    ctx.shadowColor = `hsl(${b.farbe},100%,60%)`;
+    ctx.shadowBlur = 35 * laden;
+    ctx.fillStyle = `hsl(${b.farbe},100%,${100 - 35 * laden}%)`;
+    ctx.fillText(b.zeichen, 0, 0);
+    ctx.restore();
+
+    if (!fertig) return true;
+    // Explosion in voller Fahrt, Funken in alle Richtungen wie beim Feuerwerk
+    explodieren(b, true);
+    return false;
+  });
+}
+
+/* ---------- Feuerwerk ---------- */
+let raketen = [], funken = [], blitze = [];
+
+function starten() {
+  const x = zufall(0.02, 0.98) * breite;
+  const zielY = zufall(0.05, 0.65) * hoehe;
+  const dauer = zufall(0.6, 1.4);
+  raketen.push({
+    x, y: hoehe, zeit: dauer,
+    vx: zufall(-60, 60),
+    vy: (zielY - hoehe) / dauer,
+    farbe: zufall(0, 360)
+  });
+}
+
+function explodieren(r, gross = false) {
+  const anzahl = Math.floor(gross ? zufall(380, 520) : zufall(30, 170));
+  const kraft = (gross ? zufall(480, 650) : zufall(90, 420)) * mass;
+  const farben = Array.from({ length: Math.floor(zufall(1, 5)) }, () => zufall(0, 360));
+  if (gross) blitze.push({ x: r.x, y: r.y, leben: 1, farbe: farben[0] });
+  for (let i = 0; i < anzahl; i++) {
+    // Richtung, Tempo, Lebensdauer und Dicke: alles einzeln gewürfelt
+    const winkel = zufall(0, Math.PI * 2);
+    const tempo = kraft * Math.random();
+    const leben = zufall(0.5, 2.4);
+    funken.push({
+      x: r.x, y: r.y,
+      vx: Math.cos(winkel) * tempo, vy: Math.sin(winkel) * tempo,
+      leben, max: leben,
+      farbe: farben[Math.floor(Math.random() * farben.length)] + zufall(-15, 15),
+      hell: zufall(55, 85),
+      dicke: zufall(0.8, 3),
+      reibung: zufall(0.8, 2),
+      leuchtet: gross,
+      spur: []
+    });
+  }
+  if (funken.length > 7000) funken.splice(0, funken.length - 7000);
+}
+
+function linie(punkte, farbe, dicke) {
+  ctx.strokeStyle = farbe;
+  ctx.lineWidth = dicke;
+  ctx.beginPath();
+  punkte.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+  ctx.stroke();
+}
+
+let vorher = performance.now();
+function bild(jetzt) {
+  const dt = Math.min((jetzt - vorher) / 1000, 0.05);
+  vorher = jetzt;
+
+  // Zufällige Abstände: in jedem Bild wird neu gewürfelt, kein fester Takt
+  let erwartet = proMinute() / 60 * dt;
+  while (Math.random() < erwartet) { starten(); erwartet -= 1; }
+
+  ctx.clearRect(0, 0, breite, hoehe);
+  ctx.globalCompositeOperation = "lighter";
+  ctx.lineCap = "round";
+
+  buchstabenBild(jetzt, dt);
+
+  raketen = raketen.filter(r => {
+    const altX = r.x, altY = r.y;
+    r.x += r.vx * dt; r.y += r.vy * dt; r.zeit -= dt;
+    linie([[altX, altY + 14], [r.x, r.y]], `hsl(${r.farbe},80%,80%)`, 2);
+    if (r.zeit > 0) return true;
+    explodieren(r);
+    return false;
+  });
+
+  blitze = blitze.filter(z => {
+    z.leben -= dt * 1.8;
+    if (z.leben <= 0) return false;
+    const radius = 220 * mass;
+    const schein = ctx.createRadialGradient(z.x, z.y, 0, z.x, z.y, radius);
+    schein.addColorStop(0, `hsla(${z.farbe},100%,75%,${z.leben * 0.7})`);
+    schein.addColorStop(1, `hsla(${z.farbe},100%,60%,0)`);
+    ctx.fillStyle = schein;
+    ctx.fillRect(z.x - radius, z.y - radius, radius * 2, radius * 2);
+    return true;
+  });
+
+  funken = funken.filter(f => {
+    f.leben -= dt;
+    if (f.leben <= 0) return false;
+    const bremse = Math.exp(-f.reibung * dt);
+    f.vx *= bremse;
+    f.vy = f.vy * bremse + 90 * mass * dt; // Schwerkraft
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    f.spur.push([f.x, f.y]);
+    if (f.spur.length > 6) f.spur.shift();
+    const deckung = Math.min(1, f.leben / f.max * 1.6) * zufall(0.6, 1); // Glitzern
+    // Lichtschein, nur bei den Buchstaben-Explosionen
+    if (f.leuchtet) linie(f.spur, `hsla(${f.farbe},100%,60%,${deckung * 0.22})`, f.dicke * 5);
+    linie(f.spur, `hsla(${f.farbe},100%,${f.hell}%,${deckung})`, f.dicke);
+    return true;
+  });
+
+  ctx.globalCompositeOperation = "source-over";
+  requestAnimationFrame(bild);
+}
+requestAnimationFrame(bild);
+
+/* ---------- Countdown und Debug ---------- */
+let textTest = false;
+const zwei = n => String(n).padStart(2, "0");
+
+function aktualisieren() {
+  const rest = Math.ceil((ziel - nun()) / 1000);
+  if (textTest || rest <= 0) {
+    textZeigen();
+  } else {
+    textZuruecksetzen();
+    el("countdown").textContent =
+      [Math.floor(rest / 3600), Math.floor(rest % 3600 / 60), rest % 60].map(zwei).join(":");
+  }
+  el("uhr").textContent = new Date(nun()).toLocaleTimeString("de-DE");
+  const modus = Date.now() < boostBis ? "Mega" : manuelleRate !== null ? "manuell" : "automatisch";
+  el("rate").textContent = `Feuerwerk pro Minute: ${Math.round(proMinute())} (${modus})`;
+}
+setInterval(aktualisieren, 200);
+aktualisieren();
+
+menue = document.getElementById("debug");
+
+function menueZurueck() {
+  if (!fenster) return;
+  const altes = fenster;
+  fenster = null;
+  menue.hidden = true;
+  document.body.appendChild(document.adoptNode(menue));
+  altes.close();
+}
+el("abtrennen").onclick = () => {
+  fenster = window.open("", "debugmenue", "popup,width=320,height=680");
+  el("hinweis").hidden = !!fenster;
+  if (!fenster) return; // Browser hat das Fenster blockiert, Menü bleibt offen
+  const doc = fenster.document;
+  doc.title = "Debug-Menü";
+  doc.head.replaceChildren(...[...document.head.querySelectorAll('style, link')]
+    .map(knoten => doc.importNode(knoten, true)));
+  doc.body.className = "menuefenster";
+  doc.body.replaceChildren(doc.adoptNode(menue));
+};
+// Menü zurückholen, wenn das Fenster geschlossen oder neu geladen wurde
+setInterval(() => {
+  if (fenster && (fenster.closed || menue.ownerDocument !== fenster.document)) menueZurueck();
+}, 300);
+addEventListener("pagehide", menueZurueck);
+
+let halten;
+const geheim = el("geheim");
+geheim.addEventListener("pointerdown", () => halten = setTimeout(() => {
+  if (fenster && !fenster.closed) fenster.focus();
+  else { menueZurueck(); menue.hidden = false; }
+}, 800));
+["pointerup", "pointerleave", "pointercancel"].forEach(e =>
+  geheim.addEventListener(e, () => clearTimeout(halten)));
+geheim.addEventListener("contextmenu", e => e.preventDefault());
+
+el("testText").onclick = () => {
+  textTest = !textTest;
+  el("testText").textContent = textTest ? "Zurück zum Countdown" : "„Frohes Neues!“ testen";
+  aktualisieren();
+};
+el("testBoom").onclick = () => { boostBis = Date.now() + 10000; aktualisieren(); };
+el("setzen").onclick = () => {
+  if (!el("neueZeit").value) return;
+  const [h, m, sek = 0] = el("neueZeit").value.split(":").map(Number);
+  // Vormittags zählt als 1. Januar, ab 12 Uhr als 31. Dezember
+  const gewaehlt = h < 12 ? new Date(2027, 0, 1, h, m, sek) : new Date(2026, 11, 31, h, m, sek);
+  versatz = gewaehlt - Date.now();
+  textTest = false;
+  el("testText").textContent = "„Frohes Neues!“ testen";
+  aktualisieren();
+};
+el("echt").onclick = () => { versatz = 0; aktualisieren(); };
+el("rateSetzen").onclick = () => {
+  const wert = el("neueRate").value;
+  if (wert === "") return;
+  manuelleRate = Math.max(0, Number(wert));
+  boostBis = 0;
+  aktualisieren();
+};
+el("rateAuto").onclick = () => { manuelleRate = null; aktualisieren(); };
+el("zu").onclick = () => fenster ? menueZurueck() : menue.hidden = true;
+</script>
+</body>
+</html>
