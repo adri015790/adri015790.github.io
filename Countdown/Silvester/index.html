@@ -130,9 +130,9 @@ function textZeigen() {
   });
   el("countdown").replaceChildren(...spans);
 
-  // 8 s ruhig stehen, 2 s aufleuchten, nach 10 s heben alle gleichzeitig ab
+  // 6 s ruhig stehen, 4 s zittern und aufleuchten, nach 10 s heben alle gleichzeitig ab
   wartende = spans.filter(s => s.textContent.trim());
-  naechsterStart = textSeit + 8000;
+  naechsterStart = textSeit + 6000;
 }
 
 function textZuruecksetzen() {
@@ -165,16 +165,23 @@ function buchstabenBild(jetzt, dt) {
     wartende = [];
   }
 
+  const vorne = []; // weiße Buchstaben, werden nach allen Lichtscheinen gezeichnet
   buchstaben = buchstaben.filter(b => {
     b.alter += dt;
-    const laden = Math.min(b.alter / 2, 1);
-    const flug = Math.max(b.alter - 2, 0);
+    const laden = Math.min(b.alter / 4, 1);   // 4 Sekunden Aufladen
+    const flug = Math.max(b.alter - 4, 0);    // danach fliegen
     let wackelX = 0, wackelY = 0, tempo = 0, fertig = false;
 
+    // Leuchten startet bei 20 % und wird bis 100 % exponentiell heller
+    const anteil = Math.max(0, (laden - 0.2) / 0.8);
+    const glut = (Math.exp(3 * anteil) - 1) / (Math.exp(3) - 1);
+
     if (flug === 0) {
-      const staerke = 1 + 3 * laden;
-      wackelX = zufall(-staerke, staerke);
-      wackelY = zufall(-staerke, staerke);
+      // Zittern: erst langsam, dann immer schneller und etwas stärker
+      b.zittern = (b.zittern || b.phase) + dt * 2 * Math.PI * (1.2 + 13 * laden);
+      const staerke = (0.7 + 1.3 * laden) * mass;
+      wackelX = Math.sin(b.zittern) * staerke;
+      wackelY = Math.cos(b.zittern * 1.37 + b.takt) * staerke * 0.6;
     } else {
       const diagonale = Math.hypot(breite, hoehe);
       // Exponentiell schneller, bis zum Höchsttempo. Es wird nie gebremst.
@@ -229,24 +236,51 @@ function buchstabenBild(jetzt, dt) {
       }
     }
 
-    ctx.save();
-    ctx.translate(b.x + wackelX, b.y + wackelY);
-    ctx.rotate(b.winkel);
-    ctx.font = `500 ${b.groesse}px Inter, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.globalCompositeOperation = "source-over";
-    ctx.shadowColor = `hsl(${b.farbe},100%,60%)`;
-    ctx.shadowBlur = 35 * laden;
-    ctx.fillStyle = `hsl(${b.farbe},100%,${100 - 35 * laden}%)`;
-    ctx.fillText(b.zeichen, 0, 0);
-    ctx.restore();
+    // Hintergrundlicht: Die Form wird weit außerhalb gezeichnet und nur ihr
+    // weicher "Schatten" in Lichtfarbe landet hinter dem Buchstaben
+    if (glut > 0) {
+      const dpr = canvas.width / breite, weit = 5000;
+      ctx.save();
+      ctx.globalCompositeOperation = "source-over";
+      ctx.shadowColor = `hsla(${b.farbe},100%,60%,${glut})`;
+      ctx.shadowOffsetX = weit * dpr;
+      ctx.translate(b.x + wackelX - weit, b.y + wackelY);
+      ctx.rotate(b.winkel);
+      ctx.font = `500 ${b.groesse}px Inter, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "#000";
+      // Je [Breite, Weichzeichnung]: enger heller Saum plus schwacher Ausläufer,
+      // beide in der Form des Buchstabens
+      for (const [dick, weich] of [[0.1, 0.1], [0.1, 0.1], [0.14, 0.24]]) {
+        ctx.lineWidth = b.groesse * dick;
+        ctx.shadowBlur = b.groesse * weich * dpr;
+        ctx.strokeText(b.zeichen, 0, 0);
+      }
+      ctx.restore();
+    }
+    vorne.push({ b, x: b.x + wackelX, y: b.y + wackelY });
 
     if (!fertig) return true;
     // Explosion in voller Fahrt, Funken in alle Richtungen wie beim Feuerwerk
     explodieren(b, true);
     return false;
   });
+
+  // Zweiter Durchgang: die Buchstaben liegen VOR jedem Leuchten
+  for (const { b, x, y } of vorne) {
+    ctx.save();
+    ctx.globalCompositeOperation = "source-over";
+    ctx.translate(x, y);
+    ctx.rotate(b.winkel);
+    ctx.font = `500 ${b.groesse}px Inter, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#fff";
+    ctx.fillText(b.zeichen, 0, 0);
+    ctx.restore();
+  }
 }
 
 /* ---------- Feuerwerk ---------- */
